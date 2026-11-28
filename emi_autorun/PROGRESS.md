@@ -140,6 +140,16 @@ Things learned (also in act4_lib.lua):
   and after the turning port (21dec1ac3e0), the ps2 branch, and the PS2 release (EMI_PS2=1).
   The priest is talked to from sector27 by his use point once he floats within reach (a3_talk_priest): from the tip of stair4 where the cymbals can
   leave Guybrush no walk north starts.
+  The idle handler (2026-11-28, PS2 whole run, ch06): waiting more than TIME_TO_IDLE (10 s) for the priest put idle_buttonHandler in front. It ends
+  the idle only for a key going down of its list (moves, PICK_UP, USE, CHANGE_HOT, INVENTORY); the talk key went through and the ride kept the idle
+  handler as its flume.savehandler, which the flume never clears. The inventory key ended the idle after the ride (idle_save_handler nil), then
+  lav.exit's flume:exit put the idle handler back with nothing behind it, and the walk's first key on the map called nil ("call expression not
+  a function" in idle_buttonHandler; a player's next key would do the same). The game's scripts, the same on the PC. emi_lib.lua ends the idle with
+  the turn key before a verb's gaze (ar_gaze_at) and before any key the idle handler passes on (ar_press_key, RUN aside).
+  tests/idle_ride/run_test.sh (from checkpoint 311, Guybrush left to idle before the talk, then across the map to Monkey Town; SVM=1, EMI_PS2=1,
+  NOFIX=1): PS2 PASS with the fix, FAIL without it; PC PASS (there the talk's walk up to the priest ended the idle). Then from a new game to
+  the end in one run: the PS2 release (TAG=ps2new2, 828 s) PASSED, both lava rides first time, Kombat 1 -> 4 in three fights against same-level
+  monkeys, the idle ended by the turn key twice (pachinko's rock pile); the PC game (TAG=pcidle, 281 s) PASSED, the turn key twice too.
 - Pachinko: see chapter 09 (the timings are frame-time ms; the rock graph is in pac.lua).
 - NAV teleports left (the library's last resort, logged as "NAV teleport"): the shields in the church (narrow stair), the tree (steps on the hill). Everything else is walked.
 - The credits (credits_menu) run to their end in about 25 s of real time.
