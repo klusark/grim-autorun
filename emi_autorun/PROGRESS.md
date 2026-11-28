@@ -116,8 +116,17 @@ Things learned (also in act4_lib.lua):
 - A verb whose script does not give the control back (the switch -> fight -> credits, a dialog) is started with ar_a4_start (like ar_talk); a held item is put away first.
   ar_a4_verb_dialog repeats it when the dialog does not come up.
 - Monkey Kombat (monkey_kombat2.lua): stances 1-5; a stance is changed by saying 3 words (keys forward/right/back/left = 1..4) glob.mk_phrase_table[from][to];
-  the same word three times holds the stance. Normal fights: move to a stance that beats the monkey's (mk.what_beats_me). Last fight (mk.level 6): the monkey
-  cannot be hurt below half, the fight ends after 3 draws on Guybrush's own turns, so the solver moves to the monkey's own stance (3 rounds).
+  the same word three times holds the stance. Last fight (mk.level 6): the monkey cannot be hurt below half, the fight ends after 3 draws on Guybrush's own
+  turns, so the solver moves to the monkey's own stance (3 rounds). Normal fights (2026-11-28, act3_lib.lua a3k_*): each exchange is decided by the two
+  stances alone (2 damage; a draw heals the mover 1 and resets both), so Guybrush's own turns are always won; the monkey answers only with the moves it
+  knows from its stance (mk.monkey_knowledge) by mk.monkey_reactions[level], a made-up phrase being a foul 56 times in 64. The bot follows
+  mk.choose_monkey_move exactly, solves each fight at its start (value iteration over both stances and meters) and takes the stance with the best chance;
+  the old one took the first stance that beats the monkey's. tests/kombat (run_test.sh <level> <monkey's level> <fights>, on the original from its
+  checkpoint 307; SVM=1, EMI_PS2=1, OLD=1) fights at fixed levels and checks every monkey move against the model: 2,300 moves on Monkey4.exe fit it, and
+  its chances predict both choices' wins. Won on the original: level 1 vs 1 old 45/50, new 50/50; 2 vs 3 old 41/50, new 115/130; 3 vs 3 new 64/70.
+  Jojo Jr. (level 5) is the game's own throw and unchanged. PS2: MImonkey.default makes the jungle monkey the player's own level (no roll), so act3_08
+  fights any monkey of the player's level or above (leaving the level 2 ones for a level 3 one walked out 40 times); its monkey_kombat2.lua has other
+  reactions and triangles and ends a fight at a side's third draw (mk.monkey_slapping: the monkey's third is a loss), which the solver counts there.
 - The lava flume (lava_flume2.lua): a graph of nodes, steering = a LEFT/RIGHT press while the boat is on a fork. Empty boats stand on nodes and go home after a bump.
   glob.flume_puzzle (random, once a game) 1: bottle at node 9, 2: bottle at node 12; the boats (flume.generateN's rndint(1, 2)) are drawn anew each time
   the lava field is entered. The bot (act3_lib.lua, a3_ride_bot / a3f_*, 2026-11-28) reads the ride's state at each fork and follows every boat forward

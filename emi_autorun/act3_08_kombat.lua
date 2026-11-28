@@ -4,14 +4,19 @@
 -- entered; its name tells it: Timid, Smelly, Strapping, Brawny), and a win raises the player's level to one above the monkey's
 -- (monkey_kombat2.lua). The monkey moves first when it is not below the player, and a lost exchange costs 2 either way: a monkey a level
 -- up is an even race at best. The speed runners' choice, which a simulation of these rules finds the quickest too: at level 1 a level 1
--- monkey (won 4 times in 5), at level 2 or 3 a level 3 one (7 and 9 in 10); any other is left: out of the jungle and straight back in, by
--- walking into the map's monkey, which the game puts near the jungle's way out (mom.generate_monkeys))
+-- monkey (a3k_choose won 50 of 50 on Monkey4.exe), at level 2 or 3 a level 3 one (115 of 130, 64 of 70); any other is left: out of the
+-- jungle and straight back in, by walking into the map's monkey, which the game puts near the jungle's way out (mom.generate_monkeys))
+-- (the PS2's MImonkey.default rolls nothing: the monkey is the player's own level, so it is fought whatever it is. A run that left the
+-- level 2 monkeys for a level 3 one walked out and back in 40 times, 2026-11-28)
 ar_log("=== ACT3 ch08 kombat practice ===")
 ar_wait_for_control()
 local bot = start_script(a3_kombat_bot)
 A3_STAY_JUN = TRUE
 
 a3_kombat_worth = function(level, monkey)
+	if AR_PS2 then
+		return monkey >= level
+	end
 	if level == 1 then
 		return monkey == 1
 	end

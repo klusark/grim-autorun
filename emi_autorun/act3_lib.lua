@@ -1170,8 +1170,402 @@ end
 
 -- Monkey Kombat (monkey_kombat2.lua): five stances, each beaten by two others; a turn is three of the four words (Ack Oop Eek Chee,
 -- the four direction keys) that make the phrase for the move from the stance one is in to the stance wanted (glob.mk_phrase_table),
--- the same word three times keeps the stance. The monkey says its phrase first (its stance is shown on the screen); the bot answers
--- with a stance that beats the monkey's, so every exchange is won.
+-- the same word three times keeps the stance. The sides take turns; after each move the two stances decide the exchange, whoever moved:
+-- the stance that beats the other deals mk.starting_damage (2), a draw heals the side that moved by mk.stall_refresh (1) and puts both
+-- into one new stance. Guybrush can reach every stance, so his own turns are always won. The monkey answers only with the moves it knows
+-- from its stance (mk.monkey_knowledge: the pairs within mk.level of the five mk.triangles, drawn at the fight's start) and by the
+-- weights of mk.monkey_reactions[level]: the best move (one that beats Guybrush's stance), a draw, a losing move, a made-up phrase (a
+-- foul 56 times in 64: it costs the monkey mk.screwup_damage, 1.5). a3k_monkey_dist follows mk.choose_monkey_move for every pair of
+-- stances; a3k_solve finds, at the fight's start, the chance of winning from every pair of stances and both meters (value iteration,
+-- spread over frames), and the bot takes at each turn the stance with the best chance: mostly the stance that beats the monkey's which it
+-- cannot answer, at times a draw to heal. On Monkey4.exe (tests/kombat, 2026-11-28) the old choice (the first stance that beats the
+-- monkey's) won 45 of 50 fights at level 1 against a level 1 monkey and 41 of 50 at level 2 against level 3; this one 50 of 50, 115 of
+-- 130 and, at 3 against 3, 64 of 70; the monkey's moves (2,300) fit a3k_monkey_dist, and its chances predict both choices' wins.
+A3K_SWEEPS = 8
+A3K_BUDGET = 3000
+
+a3k_beats = function(a, b)
+	return mk.what_beats_me[b][1] == a or mk.what_beats_me[b][2] == a
+end
+
+a3k_knows = function(from, to)
+	return mk.monkey_knowledge[from] and mk.monkey_knowledge[from][to]
+end
+
+-- a move of the monkey into dist (0: a made-up phrase: the same word three times keeps the stance, 4 in 64; the phrase of each of the
+-- other four stances, 1 in 64 each; anything else is a foul)
+a3k_add = function(dist, x, p, m)
+	if x ~= 0 then
+		dist[x] = dist[x] + p
+		return
+	end
+	dist[m] = dist[m] + p * 4 / 64
+	local y = 1
+	while y <= 5 do
+		if y ~= m then
+			dist[y] = dist[y] + p / 64
+		end
+		y = y + 1
+	end
+	dist[0] = dist[0] + p * 56 / 64
+end
+
+-- one kind of move of mk.choose_monkey_move: the first of its candidates the monkey knows from its stance, half the time the next one of
+-- the same kind when it knows that one too
+a3k_pick = function(dist, cand, starts, k, p, m)
+	local idx = starts[k]
+	local x = cand[idx]
+	while not (x == 0 or a3k_knows(m, x)) do
+		idx = idx + 1
+		x = cand[idx]
+	end
+	local alt = nil
+	if k < 4 and idx + 1 < starts[k + 1] then
+		local y = cand[idx + 1]
+		if y and y ~= 0 and a3k_knows(m, y) then
+			alt = y
+		end
+	end
+	if alt then
+		a3k_add(dist, x, p / 2, m)
+		a3k_add(dist, alt, p / 2, m)
+	else
+		a3k_add(dist, x, p, m)
+	end
+end
+
+-- the monkey's move from stance m against Guybrush in g: the chance of each stance it ends in (dist[0]: a foul)
+a3k_monkey_dist = function(m, g)
+	local cand = { mk.what_beats_me[g][1], mk.what_beats_me[g][2], g, mk.what_do_i_beat[g][1], mk.what_do_i_beat[g][2], 0, 0 }
+	local starts = { 1, 3, 4, 6 }
+	local removed = 0
+	local i = 1
+	while i <= 5 do
+		local x = cand[i]
+		if x ~= 0 and not a3k_knows(x, g) and not a3k_knows(g, x) then
+			removed = removed + 1
+			local j = i + 1
+			while j <= 6 do
+				cand[j - 1] = cand[j]
+				j = j + 1
+			end
+			local k = 1
+			while k <= 4 do
+				if starts[k] > i then
+					starts[k] = starts[k] - 1
+				end
+				k = k + 1
+			end
+			i = i - 1
+		end
+		i = i + 1
+	end
+	local dist = { 0, 0, 0, 0, 0 }
+	dist[0] = 0
+	if removed == 4 then
+		-- (only the draw is left: a move it knows, at random)
+		local known = { }
+		local n = 0
+		local x = 1
+		while x <= 5 do
+			if a3k_knows(m, x) then
+				n = n + 1
+				known[n] = x
+			end
+			x = x + 1
+		end
+		i = 1
+		while i <= n do
+			dist[known[i]] = dist[known[i]] + 1 / n
+			i = i + 1
+		end
+		return dist
+	end
+	local react = mk.monkey_reactions[mk.level]
+	local k = 1
+	while k <= 4 do
+		if react[k] > 0 then
+			a3k_pick(dist, cand, starts, k, react[k] / 100, m)
+		end
+		k = k + 1
+	end
+	return dist
+end
+
+-- the stance both are put into after a draw (mk.do_kombat): from a random stance on, the first that is not Guybrush's and from which the
+-- monkey knows a move
+a3k_moves_from = function(s)
+	local j = 1
+	while j <= 5 do
+		if j ~= s and a3k_knows(s, j) then
+			return TRUE
+		end
+		j = j + 1
+	end
+	return nil
+end
+a3k_reset_dist = function(g)
+	local d = { 0, 0, 0, 0, 0 }
+	local s0 = 1
+	while s0 <= 5 do
+		local s = s0
+		local n = 0
+		while n < 10 and not (s ~= g and a3k_moves_from(s)) do
+			s = s + 1
+			if s > 5 then
+				s = 1
+			end
+			n = n + 1
+		end
+		d[s] = d[s] + 0.2
+		s0 = s0 + 1
+	end
+	return d
+end
+
+-- the chance of winning with Guybrush to move (vg) or the monkey to move (vm): his meter a (whole points), twice the monkey's b2, and the
+-- monkey's and Guybrush's draws so far, ms and gs: counted only where a third draw ends the fight (the PS2: mk.monkey_slapping; the
+-- monkey's third is Guybrush's loss, his own third a fight without a winner), else always 0
+a3k_key = function(g, m, a, b2, ms, gs)
+	return ((((a * 64 + b2) * 8 + g) * 8 + m) * 4 + ms) * 4 + gs
+end
+a3k_vg = function(g, m, a, b2, ms, gs)
+	if b2 <= 0 then
+		return 1
+	end
+	if a <= 0 then
+		return 0
+	end
+	return A3K.vg[a3k_key(g, m, a, b2, ms, gs)] or 0
+end
+a3k_vm = function(g, m, a, b2, ms, gs)
+	if b2 <= 0 then
+		return 1
+	end
+	if a <= 0 then
+		return 0
+	end
+	return A3K.vm[a3k_key(g, m, a, b2, ms, gs)] or 0
+end
+
+-- Guybrush in g moves to c against the monkey in m
+a3k_after = function(g, m, a, b2, ms, gs, c)
+	if c == m then
+		local ngs = gs
+		if A3K.stall_end then
+			if gs >= 2 then
+				return 0
+			end
+			ngs = gs + 1
+		end
+		local na = min(a + A3K.heal, A3K.ghp)
+		local rd = A3K.rd[c]
+		local t = 0
+		local s = 1
+		while s <= 5 do
+			if rd[s] > 0 then
+				t = t + rd[s] * a3k_vm(s, s, na, b2, ms, ngs)
+			end
+			s = s + 1
+		end
+		return t
+	end
+	if a3k_beats(c, m) then
+		return a3k_vm(c, m, a, b2 - A3K.dmg2, ms, gs)
+	end
+	return a3k_vm(c, m, a - A3K.dmg, b2, ms, gs)
+end
+
+-- the monkey in m moves against Guybrush in g
+a3k_mval = function(g, m, a, b2, ms, gs)
+	local d = A3K.md[m * 8 + g]
+	local t = d[0] * a3k_vg(g, m, a, b2 - A3K.foul2, ms, gs)
+	local x = 1
+	while x <= 5 do
+		local p = d[x]
+		if p > 0 then
+			if x == g then
+				local nms = ms
+				if A3K.stall_end then
+					nms = ms + 1
+				end
+				if nms <= 2 then
+					local nb = min(b2 + A3K.heal2, A3K.mhp2)
+					local rd = A3K.rd[g]
+					local s = 1
+					while s <= 5 do
+						if rd[s] > 0 then
+							t = t + p * rd[s] * a3k_vg(s, s, a, nb, nms, gs)
+						end
+						s = s + 1
+					end
+				end
+			elseif a3k_beats(x, g) then
+				t = t + p * a3k_vg(g, x, a - A3K.dmg, b2, ms, gs)
+			else
+				t = t + p * a3k_vg(g, x, a, b2 - A3K.dmg2, ms, gs)
+			end
+		end
+		x = x + 1
+	end
+	return t
+end
+
+-- (a task: the fight's chances, solved once at its start; A3K.ready when done. With the draws counted no state comes back, and one
+-- sweep from the most draws down and from the lowest meters up is exact; without, the heals of the draws take a few sweeps)
+a3k_solve = function()
+	local K = mk.monkey_knowledge
+	A3K = { ready = nil, knowledge = K, vg = { }, vm = { }, md = { }, rd = { } }
+	A3K.ghp = floor(mk.guybrush_maxHP + 0.25)
+	A3K.mhp2 = floor(mk.monkey_maxHP * 2 + 0.5)
+	A3K.dmg = mk.starting_damage
+	A3K.dmg2 = mk.starting_damage * 2
+	A3K.heal = mk.stall_refresh
+	A3K.heal2 = mk.stall_refresh * 2
+	A3K.foul2 = mk.screwup_damage * 2
+	A3K.stall_end = mk.monkey_slapping
+	local top = 0
+	local sweeps = A3K_SWEEPS
+	if A3K.stall_end then
+		top = 2
+		sweeps = 1
+	end
+	local m = 1
+	while m <= 5 do
+		local g = 1
+		while g <= 5 do
+			A3K.md[m * 8 + g] = a3k_monkey_dist(m, g)
+			g = g + 1
+		end
+		A3K.rd[m] = a3k_reset_dist(m)
+		m = m + 1
+	end
+	local done = 0
+	local sweep = 1
+	while sweep <= sweeps do
+		local ms = top
+		while ms >= 0 do
+			local gs = top
+			while gs >= 0 do
+				local a = 1
+				while a <= A3K.ghp do
+					local b2 = 1
+					while b2 <= A3K.mhp2 do
+						local g = 1
+						while g <= 5 do
+							m = 1
+							while m <= 5 do
+								local key = a3k_key(g, m, a, b2, ms, gs)
+								local best = 0
+								local c = 1
+								while c <= 5 do
+									local v = a3k_after(g, m, a, b2, ms, gs, c)
+									if v > best then
+										best = v
+									end
+									c = c + 1
+								end
+								A3K.vg[key] = best
+								A3K.vm[key] = a3k_mval(g, m, a, b2, ms, gs)
+								m = m + 1
+							end
+							g = g + 1
+						end
+						done = done + 25
+						if done >= A3K_BUDGET then
+							done = 0
+							break_here()
+							if not mk or mk.monkey_knowledge ~= K then
+								return
+							end
+						end
+						b2 = b2 + 1
+					end
+					a = a + 1
+				end
+				gs = gs - 1
+			end
+			ms = ms - 1
+		end
+		sweep = sweep + 1
+	end
+	A3K.ready = TRUE
+	local rule = ""
+	if A3K.stall_end then
+		rule = ", the third draw ends the fight"
+	end
+	ar_log(format("KOMBAT solved: level %d, meters %d / %.1f, %d sweeps", mk.level, A3K.ghp, A3K.mhp2 / 2, sweeps) .. rule)
+end
+
+-- the stance for Guybrush's move: the best chance (the beating stances first, his own first among them, then a draw, then the rest), or
+-- before the fight is solved the beating stance the monkey is least likely to answer
+a3k_choose = function(g, m)
+	local order = { }
+	local n = 0
+	if a3k_beats(g, m) then
+		n = n + 1
+		order[n] = g
+	end
+	local i = 1
+	while i <= 2 do
+		if mk.what_beats_me[m][i] ~= g then
+			n = n + 1
+			order[n] = mk.what_beats_me[m][i]
+		end
+		i = i + 1
+	end
+	n = n + 1
+	order[n] = m
+	local c = 1
+	while c <= 5 do
+		if c ~= m and not a3k_beats(c, m) then
+			n = n + 1
+			order[n] = c
+		end
+		c = c + 1
+	end
+	local a = floor(mk.guybrush_health + 0.25)
+	local b2 = floor(mk.monkey_health * 2 + 0.5)
+	local best, bestv = nil, -1
+	if A3K and A3K.ready and A3K.knowledge == mk.monkey_knowledge then
+		local ms = 0
+		local gs = 0
+		if A3K.stall_end then
+			ms = min(mk.monkey_stalls or 0, 2)
+			gs = min(mk.guybrush_stalls or 0, 2)
+		end
+		i = 1
+		while i <= n do
+			local v = a3k_after(g, m, a, b2, ms, gs, order[i])
+			if v > bestv + 0.000001 then
+				best = order[i]
+				bestv = v
+			end
+			i = i + 1
+		end
+		return best, bestv
+	end
+	-- (not solved yet: the beating stance with the least chance of being beaten back)
+	i = 1
+	while i <= 2 and i <= n do
+		local d = a3k_monkey_dist(m, order[i])
+		local hit = 0
+		local x = 1
+		while x <= 5 do
+			if x ~= order[i] and a3k_beats(x, order[i]) then
+				hit = hit + d[x]
+			end
+			x = x + 1
+		end
+		if not best or 1 - hit > bestv + 0.000001 then
+			best = order[i]
+			bestv = 1 - hit
+		end
+		i = i + 1
+	end
+	return best, -1
+end
+
 A3_KOMBAT_KEYS = { "MOVE_FORWARD", "TURN_RIGHT", "MOVE_BACKWARD", "TURN_LEFT" }
 a3_kombat_ready = function()
 	return mk and mk.guybrush_meter and not mk.quitting and not mk.monkey_turn and not mk.no_input and not mk.no_press_buttons
@@ -1179,18 +1573,30 @@ a3_kombat_ready = function()
 end
 a3_kombat_bot = function()
 	while TRUE do
+		-- (a new fight: its chances are worked out while it begins; the first move waits for them, 20 s at most)
+		if mk and mk.monkey_knowledge and mk.guybrush_maxHP and mk.guybrush_maxHP > 0 and mk.monkey_maxHP > 0 and mk.monkey_meter
+			and not (A3K and A3K.knowledge == mk.monkey_knowledge) then
+			A3K = { knowledge = mk.monkey_knowledge }
+			A3K_TASK = start_script(a3k_solve)
+		end
+		if a3_kombat_ready() and not (A3K and A3K.ready) then
+			ar_try_wait(function() return not mk or (A3K and A3K.ready) end, 20000)
+		end
 		if a3_kombat_ready() then
 			local g = mk.current_guybrush_stance
 			local m = mk.current_monkey_stance
-			local target = mk.what_beats_me[m][1]
-			if target == g or mk.what_beats_me[m][2] == g then
-				target = g
-			end
+			local target, chance = a3k_choose(g, m)
 			-- (A3_KOMBAT_THROW, for Jojo Jr.: the level 5 monkey throws the fight once Guybrush is down to his last blow
 			-- (monkey_kombat2.lua final_blows: his next loss leaves him 1, his next win leaves Jojo 1, and Jojo then ties). As the speed
 			-- runners do, Guybrush keeps his stance, loses until his meter is that low, then wins twice: 5 or 6 rounds instead of 10)
+			-- (the solver does not know the throw: on his last blow he takes the stance that beats Jojo's, his own if it does)
 			if A3_KOMBAT_THROW and mk.guybrush_health > mk.base_damage then
 				target = g
+			elseif A3_KOMBAT_THROW then
+				target = mk.what_beats_me[m][1]
+				if a3k_beats(g, m) then
+					target = g
+				end
 			end
 			local words
 			if target == g then
@@ -1198,7 +1604,7 @@ a3_kombat_bot = function()
 			else
 				words = glob.mk_phrase_table[g][target]
 			end
-			ar_log(format("KOMBAT me %d monkey %d -> stance %d, words %d %d %d (health %.1f / %.1f)", g, m, target, words[1], words[2], words[3], mk.guybrush_health, mk.monkey_health))
+			ar_log(format("KOMBAT me %d monkey %d -> stance %d, words %d %d %d (health %.1f / %.1f, chance %.3f)", g, m, target, words[1], words[2], words[3], mk.guybrush_health, mk.monkey_health, chance or -1))
 			local i = 1
 			while i <= 3 do
 				-- (the game says the word and waits for the line to end before it takes the next key: the press is made when no line is up.
