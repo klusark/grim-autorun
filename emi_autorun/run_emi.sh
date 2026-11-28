@@ -12,6 +12,10 @@ AR=$(cd "$EM/../autorun" && pwd)
 INI_SRC="$APPDATA/ScummVM/scummvm.ini"
 SVM_DEFAULT=/home/Joel/scummvm-patched/build-opt
 SVM_EXE=./scummvm.exe
+# (EMI_PS2=1 (not PS2: the shell owns that name): the PlayStation 2 release, target monkey4-ps2 (C:\GOG Games\EMIPS2), the build of the ps2 branch, ~/scummvm-ps2/build-opt:
+# ../scummvm/build.sh --ref ps2 ~/scummvm-ps2; GAME= for another target)
+GAME=${GAME:-$([ -n "$EMI_PS2" ] && echo monkey4-ps2 || echo monkey4-win)}
+[ -n "$EMI_PS2" ] && SVM_DEFAULT=/home/Joel/scummvm-ps2/build-opt
 # (run from WSL: the Linux engine of ~/scummvm-wsl-emi (grim-tools.patch), ASAN=1 its build-asan, VALGRIND=1 its build-vg)
 if grep -qi microsoft /proc/version 2>/dev/null; then
 	WSL=1
@@ -42,10 +46,13 @@ python "$EM/emi_nav_gen.py" "$EM/generated/emi_nav_planner_$id.lua" || exit 1
 	[ -n "$NOSCREEN" ] && echo "AR_NOSCREEN = TRUE"
 	cat "$EM/emi_prelude.lua"
 	[ -z "$NOLIB" ] && cat "${ARLIB:-$AR/ar_lib.lua}"
-	cat "$EM/emi_floors.lua" "$EM/emi_floors_fn.lua"
+	# (EMI_PS2: the sectors of the PS2 sets, which differ: emi_floors_ps2.lua, emi_nav_data_ps2.lua, from setx_ps2 by SETX=setx_ps2 SUFFIX=_ps2 gen_floors.py / gen_nav.py)
+	DATA=$([ -n "$EMI_PS2" ] && echo _ps2)
+	cat "$EM/emi_floors$DATA.lua" "$EM/emi_floors_fn.lua"
 	# (the Grim planner made EMI's: emi_nav_gen.py, emi_nav_data.lua from gen_nav.py, emi_nav.lua)
-	cat "$EM/generated/emi_nav_planner_$id.lua" "$EM/emi_nav_data.lua" "$EM/emi_nav.lua"
+	cat "$EM/generated/emi_nav_planner_$id.lua" "$EM/emi_nav_data$DATA.lua" "$EM/emi_nav.lua"
 	cat "$EM/emi_lib.lua"
+	[ -n "$EMI_PS2" ] && cat "$EM/emi_ps2.lua"
 	for e in $EXTRA; do cat "$EM/$e"; done
 	[ -n "$TRICKS" ] && echo "ar_log(\"tricks: $TRICKS\")"
 	cat "$script"; echo
@@ -57,15 +64,15 @@ cp "$INI_SRC" "$EM/generated/_scummvm_$id.ini"
 # extrapath of [scummvm], both in the engine's source)
 if [ -n "$WSL" ]; then
 	src=$(dirname "${SVM_DIR:-$SVM_DEFAULT}")
-	sed -i "/^\[monkey4-win\]/{n;:a;/^\(path\|extrapath\)=/d;n;/^\[/!ba}" "$EM/generated/_scummvm_$id.ini"
-	sed -i "/^\[monkey4-win\]/a path=/mnt/c/GOG Games/Escape from Monkey Island/\nextrapath=$src/engines/grim" "$EM/generated/_scummvm_$id.ini"
+	sed -i "/^\[$GAME\]/{n;:a;/^\(path\|extrapath\)=/d;n;/^\[/!ba}" "$EM/generated/_scummvm_$id.ini"
+	sed -i "/^\[$GAME\]/a path=/mnt/c/GOG Games/$([ -n "$EMI_PS2" ] && echo EMIPS2 || echo Escape from Monkey Island)/\nextrapath=$src/engines/grim" "$EM/generated/_scummvm_$id.ini"
 	sed -i "/^\[scummvm\]/a extrapath=$src/dists/engine-data" "$EM/generated/_scummvm_$id.ini"
 fi
-sed -i '/^\[monkey4-win\]/a speech_mute=true\nsubtitles=true\nfullscreen=false' "$EM/generated/_scummvm_$id.ini"
+sed -i "/^\[$GAME\]/a speech_mute=true\nsubtitles=true\nfullscreen=false" "$EM/generated/_scummvm_$id.ini"
 sed -i '/^\[scummvm\]/a enable_unsupported_game_warning=false' "$EM/generated/_scummvm_$id.ini"
-[ -n "$DUMPDIR" ] && sed -i "/^\[monkey4-win\]/a dump_frames_dir=$DUMPDIR" "$EM/generated/_scummvm_$id.ini"
+[ -n "$DUMPDIR" ] && sed -i "/^\[$GAME\]/a dump_frames_dir=$DUMPDIR" "$EM/generated/_scummvm_$id.ini"
 # (SIMMS: every simulated frame that many milliseconds, sim_frame_ms; 17 = the original under simtime)
-[ -n "$SIMMS" ] && sed -i "/^\[monkey4-win\]/a sim_frame_ms=$SIMMS" "$EM/generated/_scummvm_$id.ini"
+[ -n "$SIMMS" ] && sed -i "/^\[$GAME\]/a sim_frame_ms=$SIMMS" "$EM/generated/_scummvm_$id.ini"
 
 log="$EM/logs/${LOG:-$name}.log"
 : > "$log"; : > "$log.times"
@@ -81,7 +88,7 @@ svm() {
 }
 svm --config="$(cygpath -w "$EM/generated/_scummvm_$id.ini")" --savepath="$(cygpath -w "${SAVES:-$EM/saves}")" \
 	--autorun="$(cygpath -w "$EM/generated/${name}_$id.lua")" --debugflags=scripts \
-	$([ -z "$REALTIME" ] && echo --engine-speed=${ES:-0} --sim-fps=${SIMFPS:-60}) --show-fps "$@" monkey4-win > "$log" 2>&1 &
+	$([ -z "$REALTIME" ] && echo --engine-speed=${ES:-0} --sim-fps=${SIMFPS:-60}) --show-fps "$@" $GAME > "$log" 2>&1 &
 pid=$!
 nolog=${NOLOG:-15}
 # stuck = no NEW (distinct) AUTORUN line: a conversation that loops on the same lines is stuck too; no AUTORUN line (other than the waits' own "Starting wait"/"Waited") for NOLOG real seconds; the log itself also grows with the

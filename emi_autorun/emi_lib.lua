@@ -31,6 +31,11 @@ ar_gaze_at = function(obj)
 	if not ar_cycle_to(obj) then
 		ar_face(obj)
 		ar_try_wait(function() return hot_object == %obj end, 1200)
+		-- (the choice cycles through the lines on the screen, which are only the few nearest to the way he faces (the PS2's hotlist_max is 3):
+		-- turned to it, the object is among them, but something a degree nearer still has the choice, Stan's desk drawer)
+		if hot_object ~= obj then
+			ar_cycle_to(obj)
+		end
 	end
 	return hot_object == obj
 end
@@ -151,6 +156,15 @@ ar_approach = function(obj)
 	ar_try_wait(ar_obj_offered, 3000)
 	if ar_obj_offered() then
 		return TRUE
+	end
+	-- (the game has its highlight off, system.nofocus, while the code of a trigger the walk crossed runs (the PS2 perfume pusher of Lucre
+	-- town spritzes whoever steps into trigger_spritz): a player waits for it to come back)
+	if system.nofocus then
+		ar_log("the game's highlight is off (a trigger's code runs): waiting for it to come back")
+		ar_try_wait(ar_obj_offered, 20000)
+		if ar_obj_offered() then
+			return TRUE
+		end
 	end
 	-- (someone who walks about (Planet Threepwood's Jolly pirate) has gone elsewhere meanwhile: after him, as a player goes)
 	local o1 = ar_obj_pos(obj)
@@ -1399,7 +1413,7 @@ ar_walk_planned = function(x, y, z, stop_when, max_ms)
 						ar_log("walk: carried off the way, planned again from here")
 						again = TRUE
 						ok = TRUE
-					elseif abs(mn:getpos().y - before) > 0.8 then
+					elseif system.currentSet == AR_WALK_SET and abs(mn:getpos().y - before) > 0.8 then
 						-- hopped to another level: plan again from here
 						again = TRUE
 						ok = TRUE
@@ -1422,7 +1436,8 @@ ar_walk_planned = function(x, y, z, stop_when, max_ms)
 					ar_drive_stop()
 					ok = TRUE
 				end
-				if not again and ok and i > n then
+				-- (not when the way went into another set: the walker can be gone with the old one, the PS2's rowboat of the Jambalaya map)
+				if not again and ok and i > n and system.currentSet == AR_WALK_SET then
 					sleep_for(300)
 					if abs(mn:getpos().y - p.y) > 0.8 then
 						again = TRUE
@@ -1529,8 +1544,10 @@ ar_do = function(verb, noun1, noun2)
 	AR_DOOR_SET = system.currentSet
 	if verb == "use" and noun1.walkOut then
 		AR_IN_DOOR = TRUE
-		AR_DLG_CONTROL = TRUE
 	end
+	-- (a verb can start a conversation (use on a person): a dialog waiting for a choice is the control back. Without it, whether ar_do
+	-- returned depended on whether its last look came before the dialog was up: at 180 frames a second (the PS2 runs) it came after)
+	AR_DLG_CONTROL = TRUE
 	local r = AR_DO_EMI(verb, noun1, noun2)
 	AR_IN_DOOR = nil
 	-- a door: the walk through it, the door's animation and the new set take a while after the verb's script is done
@@ -2189,6 +2206,10 @@ ar_dialog_select = function(dlg, line)
 end
 
 ar_choose_line = function(dlg, line)
+	-- (the menu is built after the handler is the dialog's: a node's abort (el15's "Well, I've got a plan!") speaks between the clear and
+	-- the new lines, on the PS2 with the dialog's handler up, and an empty list was taken for a line that is not offered)
+	AR_CL_DLG = dlg
+	ar_try_wait(function() return AR_CL_DLG.current_choices and AR_CL_DLG.current_choices[1] end, 20000)
 	local presses = 0
 	if dlg.scroll_mode then
 		-- down first, then (the end of the list reached) up: the window starts wherever the last round left it

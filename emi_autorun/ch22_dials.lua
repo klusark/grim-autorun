@@ -29,8 +29,16 @@ sleep_for(500)
 ar_dial_i = 1
 while ar_dial_i <= 3 do
 	local guard = 0
+	-- (the selection starts on dial 1 on the PC, on dial 2 on the PS2: right goes up to 3 and then to the lever, 0, where it stays; left
+	-- goes down, and forward goes from the lever to dial 3)
 	while pop.file_controls.current_target ~= ar_dial_i and guard < 8 do
-		ar_dial_press("TURN_RIGHT")
+		if pop.file_controls.current_target == 0 then
+			ar_dial_press("MOVE_FORWARD")
+		elseif pop.file_controls.current_target > ar_dial_i then
+			ar_dial_press("TURN_LEFT")
+		else
+			ar_dial_press("TURN_RIGHT")
+		end
 		guard = guard + 1
 	end
 	guard = 0

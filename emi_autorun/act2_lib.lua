@@ -169,6 +169,10 @@ a2_boat_stop = function()
 end
 
 a2_boat_to = function(ctl, x, y, z, max_ms)
+	-- (the rowboat of the Jambalaya map is jam.control on the PC, the global control on the PS2)
+	if not ctl then
+		ctl = control
+	end
 	local startset = system.currentSet
 	local w = 0
 	while cutSceneLevel > 0 and w < 60000 do
@@ -242,8 +246,9 @@ end
 a2_dive = function(m1, m2, m3)
 	-- onto the board: the keys, straight along the plank (the tower's exit sector is under his feet at the start; the way down is the
 	-- other end), steered to z -8.3
+	-- (40 s: the PS2 has no running (Actor.set_run does nothing), the walk of 6 units at 0.4 a second took more than the 12 it was)
 	local t = 0
-	while system.buttonHandler ~= pla.dive_buttonHandler2 and t < 12000 do
+	while system.buttonHandler ~= pla.dive_buttonHandler2 and t < 40000 do
 		if not ar_steer(-0.12, 29.78, -8.3, 8) then
 			ar_step(guybrush)
 		end
