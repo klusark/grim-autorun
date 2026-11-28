@@ -11,7 +11,7 @@ a3_rides = 0
 while ar_set_name() ~= "field of lava" and a3_rides < 8 do
 	a3_rides = a3_rides + 1
 	a3_dialog_lines("lp1", { 58 })
-	a3_talk(col.priest_obj, "lp1")
+	a3_talk_priest("lp1")
 	a3_wait(a3_riding, 200000, "the ride")
 	ar_log("RIDING to the lava field, puzzle " .. tostring(glob.flume_puzzle) .. ", ride " .. a3_rides)
 	A3_RIDE_TARGET = "lavfield"

@@ -24,7 +24,7 @@ while props.milk_bottle.state == PROP_INITIAL and rides < 8 do
 	else
 		a3_dialog_lines("lp1", { 58 })
 	end
-	a3_talk(col.priest_obj, "lp1")
+	a3_talk_priest("lp1")
 	a3_wait(a3_riding, 200000, "the ride")
 	ar_log("RIDING puzzle " .. tostring(glob.flume_puzzle) .. ", ride " .. rides)
 	A3_RIDE_LAPS = 0
