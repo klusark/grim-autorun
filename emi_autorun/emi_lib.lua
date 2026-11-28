@@ -24,6 +24,7 @@ ar_cycle_to = function(obj)
 end
 
 ar_gaze_at = function(obj)
+	ar_end_idle()
 	local list = ar_offer_list()
 	if not obj.interest_actor or not list or not list[obj] then
 		return nil
@@ -227,6 +228,53 @@ if TRUE then
 		return AR_CHO_GAME(a)
 	end
 end
+
+-- Guybrush idling (guybrush.idle_timer, TIME_TO_IDLE) puts idle_buttonHandler in front of the game's handler (idle_save_handler).
+-- Only the keys of its list (the moves, PICK_UP, USE, the CHANGE_HOT keys, INVENTORY) end the idle; any other key (talk, look, the
+-- exit key, a number key) goes on to the saved handler and leaves the idle handler in place, and what that key starts can keep the
+-- idle handler as the one to put back. The priest's conversation did, when it started a ride: flume.savehandler, which the flume never
+-- clears. The idle ended later (idle_exitHandler: idle_save_handler = nil), and lav.exit, which calls flume:exit again, put the idle
+-- handler back with nothing behind it, so the next key it passed on called nil (PS2 whole run, ch06 on the map, 2026-11-28; the PC's
+-- scripts are the same). Such a key ends the idle first, as a player's turn would: the idle handler gives only a key going down, of
+-- its list, to idle_exitHandler (letting go of the forward key did nothing), which passes it on when the idle is over, so the turn key
+-- is held until then and let go. A verb ends it before the gaze (ar_gaze_at), so that the object is chosen after the turn. (RUN goes
+-- on as it is: it starts nothing. A save brings back the wrapper of the run that made it, so the library's function is taken again
+-- when ar_press_key is not this one)
+ar_idle_passes = function(key)
+	if not idle_buttonHandler or system.buttonHandler ~= idle_buttonHandler then
+		return nil
+	end
+	local names = { "MOVE_FORWARD", "MOVE_BACKWARD", "TURN_LEFT", "TURN_RIGHT", "MOVE_NORTH", "MOVE_SOUTH", "MOVE_EAST", "MOVE_WEST", "MOVE_NORTHWEST", "MOVE_NORTHEAST", "MOVE_SOUTHWEST", "MOVE_SOUTHEAST", "PICK_UP", "USE", "CHANGE_HOT_UP", "CHANGE_HOT_DN", "INVENTORY", "RUN" }
+	local i = 1
+	while names[i] do
+		if control_map[names[i]] and control_map[names[i]][key] then
+			return nil
+		end
+		i = i + 1
+	end
+	return TRUE
+end
+
+ar_end_idle = function()
+	if not idle_buttonHandler or system.buttonHandler ~= idle_buttonHandler then
+		return
+	end
+	ar_log("idle: ended with the turn key")
+	ar_key_down("TURN_LEFT")
+	ar_try_wait(function() return system.buttonHandler ~= idle_buttonHandler and not find_script(idle_exitHandler) end, 5000)
+	ar_key_up("TURN_LEFT")
+end
+
+if ar_press_key ~= AR_PK_IDLE then
+	AR_PK_LIB = ar_press_key
+end
+AR_PK_IDLE = function(key)
+	if ar_idle_passes(key) then
+		ar_end_idle()
+	end
+	AR_PK_LIB(key)
+end
+ar_press_key = AR_PK_IDLE
 
 -- A movie is skipped where the game asks for the key: RunFullscreenMovie's loop reads get_generic_control_state("OVERRIDE") on every
 -- turn, which reads GetControlState of the Escape keys (wrapped by ar_lib for the held keys). While a movie plays, Escape reads as
