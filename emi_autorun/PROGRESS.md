@@ -7,6 +7,8 @@ ar_checkpoint, ar_skipper ...; EMI-only: ar_talk, ar_say, ar_exhaust, ar_survey,
     ./run_all_emi.sh [timeout]   all chapters from a new game, checkpoints into ./saves (grimNN.gsv)
     ./run_one.sh chNN            one chapter from the checkpoint of the one before it
     ./run_ch.sh chNN             chapters 1..NN replayed from a new game (no saves)
+    EMI_PS2=1 ...                    the PlayStation 2 release (target monkey4-ps2, C:\GOG Games\EMIPS2) in the ps2 branch's build,
+                                 ~/scummvm-ps2/build-opt (../scummvm/build.sh --ref ps2 ~/scummvm-ps2); GAME=<target> for any other
     NOLOG=30 (seconds without a log line stops a run), SIMFPS=60, worktree ~/scummvm-emi/build-opt
 
 | Chapter | Does | Checkpoint |
@@ -116,9 +118,19 @@ Things learned (also in act4_lib.lua):
 - Monkey Kombat (monkey_kombat2.lua): stances 1-5; a stance is changed by saying 3 words (keys forward/right/back/left = 1..4) glob.mk_phrase_table[from][to];
   the same word three times holds the stance. Normal fights: move to a stance that beats the monkey's (mk.what_beats_me). Last fight (mk.level 6): the monkey
   cannot be hurt below half, the fight ends after 3 draws on Guybrush's own turns, so the solver moves to the monkey's own stance (3 rounds).
-- The lava flume (lava_flume2.lua): a graph of nodes, steering = holding LEFT/RIGHT while the boat is on a node. Empty boats sit on nodes and go home after a bump.
-  glob.flume_puzzle (random, once) 1: bottle at node 9, 2: bottle at node 12; subvariants by the boats' nodes. The solver tries three ways in turn (lap after lap): past node 11
-  (a bump of the boat on 12 throws Guybrush back over node 8 on to 9: backbounce), the shortest, past node 4 instead of node 1 (the boats of 8 and 9 bump each other away). All 8 variants tested.
+- The lava flume (lava_flume2.lua): a graph of nodes, steering = a LEFT/RIGHT press while the boat is on a fork. Empty boats stand on nodes and go home after a bump.
+  glob.flume_puzzle (random, once a game) 1: bottle at node 9, 2: bottle at node 12; the boats (flume.generateN's rndint(1, 2)) are drawn anew each time
+  the lava field is entered. The bot (act3_lib.lua, a3_ride_bot / a3f_*, 2026-11-28) reads the ride's state at each fork and follows every boat forward
+  by the script's rules (knock-outs, back-offs, chains of bumps, the empty boats' ways home and their speeds) for each way Guybrush can go, then takes
+  the soonest way onto the target. The old one (a breadth-first search without times) lost puzzle 2.1 on the original ride after ride. The plays it
+  finds: 1.1 node 4 into the boat of 8 (it knocks the boat of 9 away), back off the boat of 5, 8 -> 9; 1.2 10 -> 11 into the boat of 12, thrown back
+  over 8 onto 9; 2.1 node 1 left into the boat of 10 (it knocks the boat of 12 away), back on 1 to 8 -> 12; 2.2 node 1 right into the boat of 8 (it
+  knocks the boat of 12 away), back on 1 to 10 -> 11 -> 12. Its times match the original's within a few frames. tests/lava_ride/run_test.sh
+  <puzzle> <boats> forces a set-up and plays the rides on the original (FROM=303 from its checkpoint, FIELD=1 also the second ride to "lavfield").
+  2026-11-28: all four set-ups, both rides, first ride each on the original at 10, 17 and 33 ms frames, and on ScummVM (SVM=1) with the builds before
+  and after the turning port (21dec1ac3e0), the ps2 branch, and the PS2 release (EMI_PS2=1).
+  The priest is talked to from sector27 by his use point once he floats within reach (a3_talk_priest): from the tip of stair4 where the cymbals can
+  leave Guybrush no walk north starts.
 - Pachinko: see chapter 09 (the timings are frame-time ms; the rock graph is in pac.lua).
 - NAV teleports left (the library's last resort, logged as "NAV teleport"): the shields in the church (narrow stair), the tree (steps on the hill). Everything else is walked.
 - The credits (credits_menu) run to their end in about 25 s of real time.
@@ -455,3 +467,23 @@ Section A is done for all four acts. What changed since the puck:
     in the game's own script that only kills the fade task. ScummVM ends the fade a frame sooner: a scheduling difference
     (start_script running inline, sleep_for) to check. The fight passed with the error once and hung in a cutscene once (round 2,
     the same move). Whether the hang came from it is not known: that log was overwritten.
+
+## PS2 release
+
+`EMI_PS2=1` selects the PS2 target (monkey4-ps2, C:\GOG Games\EMIPS2) and the ps2 branch's build (~/scummvm-ps2/build-opt); not `PS2=1`: the
+shell owns that name and resets it, so the first "PS2" runs of 2026-11-27, whole-game PASS included, really played the PC game (check the log's
+"User picked target" line). run_emi.sh / run_single.sh then use the PS2 sets' sectors (emi_floors_ps2.lua, emi_nav_data_ps2.lua: SETX=setx_ps2
+SUFFIX=_ps2 gen_floors.py / gen_nav.py over the 64 PS2 sets) and put emi_ps2.lua after every emi_lib.lua.
+
+emi_ps2.lua: the boot (Start at the title, RETURNKEY to cdt.start_buttonHandler; the memory card check and the save menu, driven from a task
+that game_pauser.pause starts, since a menu pauses every task; an empty slot is chosen), then Ctrl+M (HOTKEY_MOVEMENT_MODE) for the PC's
+character-relative controls (MarioControl is the PS2 default); movies skipped (AR_PS2_SKIP_MOVIES, read by the ps2 worktree's engine: its two harness hooks, the
+simulated clock during PS2 movies and this skip, are not in grim-tools.patch yet) unless AR_NO_SKIP / AR_REAL; a fixed turn step (AR_TURN_STEP = 0.34 of a frame's turn: the PS2 turns at 1000 deg/s); more to see when a check fails.
+PS2 differences the chapters handle: no running (Actor.set_run is empty), hotlist_max 3 (the object is cycled to again after facing it),
+scrolling dialogs (the menu's lines are waited for), the rowboat is the global `control` (act2_lib), its own way points to Lucre (act2_21),
+the dial selection starts at 2 (ch22). Saves are grimNN.gsv.ps2. tests/dart_dare: bug 11866 (the darts dare, PS2 only), passes.
+
+2026-11-28: from checkpoints, chapter after chapter, the whole PS2 game reaches the end. From a new game: both lava rides first time; ar_lib's
+watchdog read its 30 minutes of game time before run_single.sh set AR_TIMEOUT and ended the PS2 run in ch14 (no running makes Act 1 long):
+run_single.sh starts it again after setting the limit (not yet tried on a whole PS2 run). Open: act3_08 on the PS2 failed "not on the map", the
+walk out of the Monkey Head going back and forth at 0.97 -27.18.

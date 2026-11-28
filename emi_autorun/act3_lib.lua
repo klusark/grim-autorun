@@ -29,7 +29,7 @@ a3_go = function(door, want)
 			return TRUE
 		end
 		if ar_set_name() == A3_SET_JUN then
-			ar_log("caught by a monkey in the jungle, going back")
+			ar_log("caught by a monkey in the jungle, going back (try " .. tostring(tries) .. ")")
 			ar_do("use", a3_jun_door())
 			ar_wait_for_control()
 		end
@@ -301,113 +301,471 @@ a3_dialog_lines = function(name, lines)
 	return start_script(a3_lines_task)
 end
 
--- The lava ride (church of LeChuck -> boat down the flume, lava_flume2.lua). Left/right keys choose the branch at a fork; the bot
--- taps the key for the next step of the shortest way to the node where the milk bottle shows up (puzzle 1: node 9, puzzle 2: node 12).
--- The planner of the lava ride. The other boats sit on their nodes (node.blocked is the boat) like bumpers: a boat that is run into leaves
--- its node by the opposite branch, and the boat that ran into it is turned to the other branch of the node it came from (or of the node's
--- "backbounce" node: the chain 10-11-12 bounces back to node 8). A node whose boat was just kicked out is free for a while.
--- Breadth first search over (node, kicked boats) with that rule; returns the first direction (1 left, 2 right) toward the target.
-a3_flume_first_dir = function(from, target)
-	if from == target then
-		return nil
+-- The lava ride (church of LeChuck -> a boat down the flume, lava_flume2.lua). Left/right keys choose the branch at a fork. The bot reads
+-- the ride's state (flume.nodes, flume.boats: each boat's node, direction, home node, way home and whether its scripts still run) and
+-- plays it by the script's own rules:
+-- * A boat whose scripts are over stands on its node (at the node's start) like a bumper. A boat heading somewhere (curr_dir set) that
+--   runs into it knocks it out (flume.collide): the standing boat leaves its node by the other branch than the one it was hit along, the
+--   boat that ran into it backs off (post_bump) to a quarter from the end of the node it came from (or of that node's backbounce: 11 -> 8)
+--   and takes that node's other branch. Moving boats never knock each other out.
+-- * An empty boat steers by its way home (flume.find_path at the root, and after a bump), else left unless the left branch is a node
+--   without choice, never into a sink, and stops on the first free node that is its home or the home of another boat with a name after
+--   its own home's (string order).
+-- * Speeds: Guybrush 4, an empty boat 7.2, half as fast again on a node without choice; backing off 1.6 and 2.88, its second leg 1.4
+--   times that. Boats touch 1.84 apart (measured on the original: the knock-outs and the back-offs come out within a frame or two).
+-- As Guybrush enters a fork the bot follows every boat forward in time for each way he can go from there (up to A3F_FORKS forks ahead,
+-- his bumps and the boats they knock on included) and takes the first step of the way that gets him onto the target soonest: the node
+-- of the milk bottle (node.special), the exit (dookie) once the bottle is taken, or A3_RIDE_TARGET. Its key is pressed until the boat
+-- heads that way: a direction left over from before a bump would steer the next fork the game's way.
+A3F_BUMP = 1.84
+A3F_FRAME = 0.025
+A3F_HORIZON = 60
+A3F_FORKS = 7
+A3F_MARGIN = 0.5
+
+a3f_d = function(a, b)
+	local dx = a.x - b.x
+	local dz = a.z - b.z
+	return sqrt(dx * dx + dz * dz)
+end
+
+-- the point at distance r from a toward b
+a3f_toward = function(a, b, r)
+	local l = a3f_d(a, b)
+	if l < 0.001 then
+		return a
 	end
-	local queue = { }
-	local qn = 1
-	queue[1] = { from, "", nil, nil }
-	local head = 1
-	local seen = { }
-	seen[from.name .. "|"] = TRUE
-	local steps = 0
-	while head <= qn and steps < 4000 do
-		steps = steps + 1
-		local st = queue[head]
-		head = head + 1
-		local n = st[1]
-		local kicked = st[2]
-		local first = st[3]
-		local forced = st[4]
-		local d = 1
-		while d <= 2 do
-			if (not forced or forced == d) and n.branches[d] and type(n.branches[d]) == "table" then
-				local b = n.branches[d]
-				local f = first
-				if not f then
-					f = d
-				end
-				local occupied = type(b.blocked) == "table" and not strfind(kicked, "," .. b.name .. ",", 1, TRUE)
-				if b == target and (not occupied or TRUE) and not occupied then
-					return f
-				end
-				if b.is_sink and b ~= target then
-					-- (never leave the ride by accident)
-				elseif not occupied then
-					local key = b.name .. "|" .. kicked
-					if not seen[key] then
-						seen[key] = TRUE
-						qn = qn + 1
-						queue[qn] = { b, kicked, f, nil }
-					end
-				else
-					-- run into a boat: it is kicked out, Guybrush turns to the other branch of this node (or of its backbounce node)
-					local k2 = kicked .. "," .. b.name .. ","
-					local p = n.backbounce or n
-					local d2 = 3 - d
-					if p.branches[d2] and type(p.branches[d2]) == "table" then
-						local key = p.name .. "|" .. k2 .. "f" .. d2
-						if not seen[key] then
-							seen[key] = TRUE
-							qn = qn + 1
-							queue[qn] = { p, k2, f, d2 }
-						end
-					end
-					-- the bounce itself can land on the target (node 8's right branch is node 9)
-					if p.branches[d2] == target then
-						return f
-					end
-				end
-			end
-			d = d + 1
+	return { x = a.x + (b.x - a.x) * r / l, z = a.z + (b.z - a.z) * r / l }
+end
+
+a3f_direct = function(n)
+	return n.nochoice == flume.DIRECT
+end
+
+a3f_fork = function(n)
+	return not a3f_direct(n) and not n.is_sink
+end
+
+a3f_speed = function(b, n)
+	local s = flume.speed
+	if b ~= flume.guyboat then
+		s = s * flume.empty_mult
+	end
+	if a3f_direct(n) then
+		s = s * 1.5
+	end
+	return s
+end
+
+-- post_bump's speed, backing off on node `from`
+a3f_backspeed = function(b, from)
+	local s = flume.speed * 0.4
+	if b ~= flume.guyboat then
+		s = s * flume.empty_mult
+	end
+	if a3f_direct(from) then
+		s = s * 1.5
+	end
+	return s
+end
+
+-- post_bump's back-off point on a node: a quarter of the way from its end
+a3f_quarter = function(n)
+	return { x = (n.pos_A.x - n.pos_B.x) * 0.25 + n.pos_B.x, z = (n.pos_A.z - n.pos_B.z) * 0.25 + n.pos_B.z }
+end
+
+-- The planner's world: for each node name, the boats that stand on it, each from a time to a time
+a3f_copy = function(w)
+	local c = { }
+	local k, l = next(w, nil)
+	while k do
+		local cl = { }
+		local i = 1
+		while l[i] do
+			cl[i] = { b = l[i].b, from = l[i].from, to = l[i].to }
+			i = i + 1
 		end
+		c[k] = cl
+		k, l = next(w, k)
+	end
+	return c
+end
+
+-- the boat that stands on node n at some time from t1 to t2 (its entry: b, from, to), or nil
+a3f_on = function(w, n, t1, t2)
+	local l = w[n.name]
+	local i = 1
+	while l and l[i] do
+		if l[i].from <= t2 and t1 < l[i].to then
+			return l[i]
+		end
+		i = i + 1
 	end
 	return nil
 end
-a3_tap = function(name)
-	ar_press_key(ar_real_key(name))
-	sleep_for(60)
-	ar_release_key(ar_real_key(name))
+
+-- node n is taken: a boat stands on it at t or is on its way to stand on it
+a3f_taken = function(w, n, t)
+	local l = w[n.name]
+	local i = 1
+	while l and l[i] do
+		if t < l[i].to then
+			return TRUE
+		end
+		i = i + 1
+	end
+	return nil
 end
+
+a3f_stand = function(w, n, b, from)
+	if not w[n.name] then
+		w[n.name] = { }
+	end
+	local l = w[n.name]
+	local i = 1
+	while l[i] do
+		i = i + 1
+	end
+	l[i] = { b = b, from = from, to = 100000 }
+end
+
+a3f_leave = function(w, n, b, t)
+	local l = w[n.name]
+	local i = 1
+	while l and l[i] do
+		if l[i].b == b and l[i].from <= t and t < l[i].to then
+			l[i].to = t
+		end
+		i = i + 1
+	end
+end
+
+-- post_bump: the boat backs off from where it ran into the boat on node n (it came from node `from` heading d, from point po) to the
+-- quarter point of `from` (or of its backbounce node) and goes on to the start of that node's other branch: returns that node, the time
+-- it gets there, its direction and the node it backed off on
+a3f_backoff = function(b, from, d, n, po, t)
+	local s = a3f_backspeed(b, from)
+	local x = from.backbounce or from
+	local d2 = 3 - d
+	local m = x.branches[d2]
+	if not m then
+		d2 = d
+		m = x.branches[d2]
+	end
+	local q = a3f_quarter(x)
+	local p = a3f_toward(n.pos_A, po, A3F_BUMP)
+	local tm = t + a3f_d(p, q) / s + a3f_d(q, m.pos_A) / (s * 1.4) + 2 * A3F_FRAME
+	return m, tm, d2, x
+end
+
+-- An empty boat b traversing node n from point p at time t (dir: the branch it was knocked to, else nil; path, pc: its way home),
+-- until it stops on a node or runs into a standing boat; its stop goes into the world, a boat it knocks out is followed in turn (depth:
+-- how many more knock-outs are followed)
+a3f_follow = function(w, b, n, p, t, dir, path, pc, depth)
+	local steps = 0
+	while steps < 40 and t < A3F_HORIZON do
+		steps = steps + 1
+		if n.is_sink then
+			return
+		end
+		if n == flume.nodes["root"] and b.target then
+			local found
+			found, path = flume.find_path(n, b.target)
+			pc = 1
+		end
+		local s = a3f_speed(b, n)
+		local d = nil
+		local po = p
+		local leg
+		if dir and not a3f_direct(n) then
+			d = dir
+			leg = a3f_d(p, n.branches[d].pos_A)
+		elseif a3f_direct(n) then
+			d = flume.LEFT
+			po = n.pos_B
+			leg = a3f_d(p, n.pos_B) + a3f_d(n.pos_B, n.branches[d].pos_A)
+		else
+			if path then
+				d = path[pc]
+				pc = pc + 1
+			end
+			if not d then
+				if n.branches[flume.LEFT].nochoice then
+					d = flume.RIGHT
+				else
+					d = flume.LEFT
+				end
+			end
+			if n.branches[d].is_sink then
+				d = 3 - d
+			end
+			leg = a3f_d(p, n.branches[d].pos_A)
+		end
+		local nx = n.branches[d]
+		local ta = t + leg / s + A3F_FRAME
+		if nx.blocked ~= flume.NOBLOCK and b.target and not a3f_taken(w, nx, t) and ((nx.def_blocker and nx.name > b.target.name) or nx == b.target) then
+			a3f_stand(w, nx, b, ta)
+			return
+		end
+		local o = a3f_on(w, nx, ta, ta)
+		if o and o.b ~= b then
+			if depth > 0 then
+				a3f_knock(w, b, n, d, nx, po, ta - A3F_BUMP / s, o.b, depth - 1)
+			end
+			return
+		end
+		t = ta
+		p = nx.pos_A
+		n = nx
+		dir = nil
+	end
+end
+
+-- The boat `victim` standing on node n is run into at time t by `mover`, which came from node `from` heading d from point po: the
+-- victim leaves n by the other branch; an empty mover backs off (Guybrush's own back-off is followed by the planner)
+a3f_knock = function(w, mover, from, d, n, po, t, victim, depth)
+	a3f_leave(w, n, victim, t)
+	a3f_follow(w, victim, n, n.pos_A, t, 3 - d, nil, 1, depth)
+	if mover ~= flume.guyboat then
+		local m, tm, d2, x2 = a3f_backoff(mover, from, d, n, po, t)
+		local found, path = nil, nil
+		if mover.target then
+			found, path = flume.find_path(x2, mover.target)
+		end
+		local o = a3f_on(w, m, tm, tm)
+		if o and o.b ~= mover then
+			if depth > 0 then
+				a3f_knock(w, mover, x2, d2, m, a3f_quarter(x2), tm - A3F_BUMP / (a3f_backspeed(mover, from) * 1.4), o.b, depth - 1)
+			end
+			return
+		end
+		a3f_follow(w, mover, m, m.pos_A, tm, nil, path, 1, depth)
+	end
+end
+
+a3f_moving = function(b)
+	return (b.run and find_script(b.run)) or (b.fly and find_script(b.fly))
+end
+
+-- a moving empty boat, from its state now
+a3f_follow_live = function(w, b)
+	local n = b.at_node
+	local p = b:getpos()
+	local s = a3f_speed(b, n)
+	if n.blocked == b then
+		-- (it has taken this node and is on its way to stand on it)
+		a3f_stand(w, n, b, a3f_d(p, n.pos_A) / s)
+		return
+	end
+	if b.curr_dir and n.branches[b.curr_dir] then
+		local nx = n.branches[b.curr_dir]
+		local ta = a3f_d(p, nx.pos_A) / s + A3F_FRAME
+		local o = a3f_on(w, nx, ta, ta)
+		if o and o.b ~= b then
+			a3f_knock(w, b, n, b.curr_dir, nx, p, ta - A3F_BUMP / s, o.b, 1)
+			return
+		end
+		a3f_follow(w, b, nx, nx.pos_A, ta, nil, b.path, b.path_cnt or 1, 1)
+		return
+	end
+	a3f_follow(w, b, n, p, 0, nil, b.path, b.path_cnt or 1, 1)
+end
+
+-- the ride now: the standing boats, then where the moving ones will stop
+a3f_world = function()
+	local w = { }
+	local g = flume.guyboat
+	local b = next(flume.boats, nil)
+	while b do
+		if b ~= g and b.at_node and not a3f_moving(b) then
+			a3f_stand(w, b.at_node, b, 0)
+		end
+		b = next(flume.boats, b)
+	end
+	b = next(flume.boats, nil)
+	while b do
+		if b ~= g and b.at_node and a3f_moving(b) then
+			a3f_follow_live(w, b)
+		end
+		b = next(flume.boats, b)
+	end
+	return w
+end
+
+a3f_boat_name = function(b)
+	if b.target then
+		return "the boat of " .. b.target.name
+	end
+	return "a boat"
+end
+
+-- Guybrush's boat traversing node n from point p at time t: the soonest time it gets onto the target with up to `forks` more decisions,
+-- the first direction and the way as text
+a3f_plan_from = function(w, n, p, t, forks, target, bumps)
+	if n.is_sink or t > A3F_HORIZON then
+		return nil
+	end
+	local g = flume.guyboat
+	local best, bestd, bestway = nil, nil, nil
+	local d = flume.LEFT
+	while d <= flume.RIGHT do
+		local nx = n.branches[d]
+		local ok = nx and (a3f_fork(n) or d == flume.LEFT)
+		if ok and nx.is_sink and nx ~= target then
+			ok = nil
+		end
+		if ok and a3f_fork(n) and forks <= 0 then
+			ok = nil
+		end
+		if ok then
+			local s = a3f_speed(g, n)
+			local po = p
+			local leg = a3f_d(p, nx.pos_A)
+			if a3f_direct(n) then
+				po = n.pos_B
+				leg = a3f_d(p, n.pos_B) + a3f_d(n.pos_B, nx.pos_A)
+			end
+			local f2 = forks
+			if a3f_fork(n) then
+				f2 = forks - 1
+			end
+			local r, way = a3f_arrive(w, n, d, nx, po, t + leg / s + A3F_FRAME, s, f2, target, bumps)
+			if r and (not best or r < best) then
+				best = r
+				bestd = d
+				if a3f_fork(n) then
+					bestway = n.name .. (d == flume.LEFT and " L " or " R ") .. way
+				else
+					bestway = n.name .. " " .. way
+				end
+			end
+		end
+		d = d + 1
+	end
+	return best, bestd, bestway
+end
+
+-- Guybrush's boat comes to node nx (from node `from` heading d, from point po, at speed s) at time ta: onto it, or into the boat that
+-- stands on it (then it backs off, and the boats knocked out go their ways)
+a3f_arrive = function(w, from, d, nx, po, ta, s, forks, target, bumps)
+	local o = a3f_on(w, nx, ta, ta + A3F_MARGIN)
+	if not o then
+		if nx == target then
+			return ta, nx.name .. format(" (%.1f s)", ta)
+		end
+		local r, d2, way = a3f_plan_from(w, nx, nx.pos_A, ta, forks, target, bumps)
+		return r, way
+	end
+	if bumps >= 3 then
+		return nil
+	end
+	local tb = ta - A3F_BUMP / s
+	local w2 = a3f_copy(w)
+	a3f_knock(w2, flume.guyboat, from, d, nx, po, tb, o.b, 2)
+	local m, tm, d2, x2 = a3f_backoff(flume.guyboat, from, d, nx, po, tb)
+	local r, way = a3f_arrive(w2, x2, d2, m, a3f_quarter(x2), tm, a3f_backspeed(flume.guyboat, from) * 1.4, forks, target, bumps + 1)
+	if not r then
+		return nil
+	end
+	return r, "bumps " .. a3f_boat_name(o.b) .. " on " .. nx.name .. format(" (%.1f s), back on ", tb) .. x2.name .. " to " .. way
+end
+
+-- where the ride is to take Guybrush: A3_RIDE_TARGET, the exit once the bottle is taken (or the ride is given up), else the node the
+-- game shows the milk bottle at
+a3_ride_target = function()
+	if A3_RIDE_TARGET then
+		return flume.nodes[A3_RIDE_TARGET]
+	end
+	if props.milk_bottle.state ~= PROP_INITIAL or A3_RIDE_ABORT then
+		return flume.nodes["dookie"]
+	end
+	local k, n = next(flume.nodes, nil)
+	while k do
+		if n.special then
+			return n
+		end
+		k, n = next(flume.nodes, k)
+	end
+	return flume.nodes["dookie"]
+end
+
+a3_ride_plan = function(n, target)
+	local w = a3f_world()
+	local r, d, way = a3f_plan_from(w, n, flume.guyboat:getpos(), 0, A3F_FORKS, target, 0)
+	if not d then
+		-- (no way in sight: on round the ride, never into a sink)
+		d = flume.LEFT
+		if n.branches[d].is_sink and n.branches[d] ~= target then
+			d = flume.RIGHT
+		end
+		way = "no way in sight, on round"
+	end
+	ar_log("ride: at node " .. n.name .. " for " .. target.name .. " want " .. d .. ": " .. way)
+	return d
+end
+
+-- the key that steers the boat to branch d (camera-relative controls swap them when the boat faces the other way: flume.buttonHandler)
+a3_ride_press = function(d)
+	local name = "TURN_LEFT"
+	if d == flume.RIGHT then
+		name = "TURN_RIGHT"
+	end
+	if MarioControl and normalize_angle(flume.guyboat:getrot().y) > 180 then
+		if name == "TURN_LEFT" then
+			name = "TURN_RIGHT"
+		else
+			name = "TURN_LEFT"
+		end
+	end
+	local key = ar_real_key(name)
+	ar_press_key(key)
+	ar_release_key(key)
+end
+
+-- (a node is entered when its script starts: a new run script with the boat put at the node's start; a bump starts post_bump far from
+-- it, and steering then is not taken until the next node)
 a3_ride_bot = function()
-	local last = nil
-	local d = nil
+	local lastrun = nil
+	local since = 0
+	local planned = nil
+	local want = nil
+	local node = nil
+	local presses = 0
 	while TRUE do
-		if flume and flume.guyboat and not flume.demo and flume.guyboat.at_node then
-			local n = flume.guyboat.at_node
-			if n ~= last then
-				last = n
+		local g = flume and flume.guyboat
+		if g and not flume.demo and g.at_node and g.run then
+			if g.run ~= lastrun then
+				lastrun = g.run
+				since = 0
+				planned = nil
+			end
+			since = since + 1
+			local n = g.at_node
+			if not planned and since <= 10 and a3f_fork(n) and a3f_d(g:getpos(), n.pos_A) < 0.6 then
+				planned = TRUE
+				want = nil
 				-- (the laps: a ride that comes round to the start again without the bottle is given up, act3_04)
 				if n.name == "root" then
 					A3_RIDE_LAPS = (A3_RIDE_LAPS or 0) + 1
 				end
-				local tname = "9"
-				if glob.flume_puzzle == 2 then tname = "12" end
-				if props.milk_bottle.state ~= PROP_INITIAL or A3_RIDE_ABORT then tname = "dookie" end
-				if A3_RIDE_TARGET then tname = A3_RIDE_TARGET end
-				local target = flume.nodes[tname]
-				d = a3_flume_first_dir(n, target)
-				ar_log("ride: at node " .. tostring(n.name) .. " want " .. tostring(d))
+				local target = a3_ride_target()
+				if n ~= target then
+					want = a3_ride_plan(n, target)
+					node = n
+					presses = 0
+				end
 			end
-			-- (the key is pressed again and again: the game clears the wanted direction at the end of the node before, which can
-			-- come just after a first press)
-			if d == 1 then
-				a3_tap("TURN_LEFT")
-			elseif d == 2 then
-				a3_tap("TURN_RIGHT")
+			if want and g.at_node == node and g.curr_dir ~= want and presses < 40 then
+				a3_ride_press(want)
+				presses = presses + 1
+			elseif want and g.curr_dir == want then
+				want = nil
 			end
 		else
-			last = nil
-			d = nil
+			lastrun = nil
+			want = nil
 		end
-		sleep_for(80)
+		break_here()
 	end
 end
 a3_bottle_hot = function()
@@ -453,6 +811,41 @@ a3_talk = function(obj, dlg)
 		end
 		tries = tries + 1
 		ar_wait_for_control()
+	end
+	return ar_fail("could not start the conversation " .. dlg)
+end
+
+-- The priest of the church (col.priest_obj, range 5) floats about over the lava (priest.futz_around: x -1.46..3.9, z 0.32..1.04, a new
+-- place every few seconds). After the cymbals Guybrush can be left in the north-east tip of stair4 (x 0.02, z -4.35), from where no walk
+-- north starts (the corner of the floor by sector27 holds him), and a priest at the far end of his float is out of reach: the walk up to
+-- him then fails. So Guybrush steps into the middle of stair4, walks up sector27 by the priest's use point, waits there for the priest
+-- to float within reach and talks to him then; each try that does not start the conversation is tried again.
+a3_priest_near = function()
+	local p = priest:getpos()
+	local g = guybrush:getpos()
+	local dx = p.x - g.x
+	local dz = p.z - g.z
+	return dx * dx + dz * dz < 4.5 * 4.5
+end
+a3_talk_priest = function(dlg)
+	local tries = 0
+	local failed = AR_FAILED
+	local keep = AR_KEEP_GOING
+	while tries < 5 do
+		tries = tries + 1
+		ar_wait_for_control()
+		ar_walk_to(-0.6, 0, -4.6)
+		ar_walk_to(-0.4, 0, -2.6)
+		ar_try_wait(a3_priest_near, 30000)
+		AR_KEEP_GOING = TRUE
+		ar_talk(col.priest_obj)
+		AR_KEEP_GOING = keep
+		local d = a3_dlg_running(dlg, 6000)
+		if d then
+			AR_FAILED = failed
+			return d
+		end
+		ar_log("the priest's conversation did not start (try " .. tries .. ")")
 	end
 	return ar_fail("could not start the conversation " .. dlg)
 end
@@ -729,7 +1122,7 @@ a3_go = function(door, want)
 			return TRUE
 		end
 		if ar_set_name() == A3_SET_JUN then
-			ar_log("caught by a monkey in the jungle, going back")
+			ar_log("caught by a monkey in the jungle, going back (try " .. tostring(tries) .. ")")
 			ar_do("use", a3_jun_door())
 			ar_wait_for_control()
 		end
@@ -963,7 +1356,7 @@ a3_go = function(door, want)
 	while n < 8 do
 		if ar_set_name() == A3_SET_JUN and not A3_STAY_JUN then
 			-- (caught by a wild monkey of the map: back to the map by the door of the jungle, and on)
-			ar_log("caught by a monkey in the jungle, going back")
+			ar_log("caught by a monkey in the jungle, going back (try " .. tostring(n) .. ")")
 			ar_do("use", a3_jun_door())
 			ar_wait_for_control()
 		end
